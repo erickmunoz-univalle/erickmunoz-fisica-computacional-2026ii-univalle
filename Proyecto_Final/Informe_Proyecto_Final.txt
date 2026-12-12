@@ -1,0 +1,275 @@
+\documentclass[
+ onecolumn,
+ 11pt,
+ amsmath,amssymb,
+ aps,
+ showkeys]{revtex4-2}
+
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{dcolumn}
+\usepackage{bm}
+\usepackage{booktabs}
+\usepackage{placeins}
+\usepackage[margin=2.1cm]{geometry}
+
+\makeatletter
+\def\Dated@name{Fecha: }
+\makeatother
+
+\begin{document}
+\decimalpoint
+
+\preprint{FÍSICA COMPUTACIONAL (106018C) / PROYECTO FINAL}
+
+\title{Respuesta Dinámica y Espectral de Edificaciones al Sismo del 10 de Agosto de 2026 mediante Integración Numérica y Transformada Rápida de Fourier}
+
+\author{Erick Alexander Muñoz Orozco}
+\author{Joseph David Cáliz Marmolejo}
+\email{munoz.erick@correounivalle.edu.co}
+\email{joseph.caliz@correounivalle.edu.co}
+\affiliation{Departamento de Física, Universidad del Valle, Calle 13 No. 100-00, Cali, Colombia}
+
+\date{\today}
+
+\begin{abstract}
+En este trabajo se modela la respuesta sísmica de edificios de cortante uniformes de $N = 3, 5$ y $10$ pisos ante el sismo del 10 de agosto de 2026 (\texttt{SGC2026pqqmro}), empleando registros de la Red Nacional de Acelerógrafos del Servicio Geológico Colombiano (SGC). El núcleo numérico se implementó en Fortran 2008 (integrador Runge-Kutta de cuarto orden, algoritmo de Thomas y FFT radix-2) acoplado a Python mediante \texttt{F2PY}, superando las cuatro pruebas de verificación frente a soluciones analíticas y datos oficiales. Al evaluar el acelerograma crítico de la estación Trujillo (\texttt{CTRUJ}, componente NS, $\text{PGA} = 1.3006\text{ m/s}^2$, $f_{\text{dom}} = 1.874\text{ Hz}$), la estructura más exigida resultó ser el edificio de diez pisos ($f_1 = 1.00\text{ Hz}$) con un desplazamiento máximo en azotea de $5.18\text{ cm}$, frente a $3.31\text{ cm}$ ($N = 5$) y $0.87\text{ cm}$ ($N = 3$).
+\end{abstract}
+
+\keywords{Dinámica estructural, resonancia sísmica, Runge-Kutta de cuarto orden, Transformada Rápida de Fourier, Fortran, F2PY.}
+
+\maketitle
+
+%% SECCIÓN 1 %%
+\section{Introducción y motivación}
+
+El 10 de agosto de 2026 ocurrió un sismo de magnitud 7.4 con epicentro en San José del Palmar (Chocó), a cerca de 103 km de profundidad, registrado por la Red Nacional de Acelerógrafos del Servicio Geológico Colombiano (SGC) en el Valle del Cauca y el Eje Cafetero. El daño en una edificación no depende solo de la aceleración pico del suelo, sino del acoplamiento entre sus modos propios de vibración y las frecuencias donde el sismo concentra su energía \cite{Chopra2017, NSR10}. Para estudiar este efecto se idealiza cada construcción como un edificio de cortante de masas acopladas por resortes elásticos y amortiguamiento viscoso \cite{Chopra2017, Goldstein2002}; como los acelerogramas reales son señales transitorias y no periódicas, se integran paso a paso en el tiempo y se analizan en frecuencia con la Transformada Rápida de Fourier (FFT) \cite{Landau2024, Press1992}.
+
+A diferencia del método de Verlet, que pierde sencillez directa cuando hay amortiguamiento dependiente de la velocidad, y de los esquemas implícitos, que resuelven sistemas lineales en cada paso, Runge-Kutta de cuarto orden (RK4) combina precisión de cuarto orden, estabilidad con el paso nativo del acelerograma e inclusión directa del amortiguamiento proporcional. Implementar RK4, el algoritmo de Thomas y la FFT radix-2 en Fortran 2008 y enlazarlos con Python vía \texttt{F2PY} evita además el costo de bucles extensos en Python puro. Con el registro de la estación Trujillo (Valle del Cauca), se determina cuál de los tres edificios uniformes (tres, cinco y diez pisos) fue el más exigido y en qué piso ocurrió el mayor desplazamiento, comparando las frecuencias dominantes del suelo con las frecuencias propias de cada estructura.
+
+%% SECCIÓN 2 %%
+\section{Método computacional}
+
+\subsection{Modelo de edificio de cortante y frecuencias propias}
+
+Cada edificación uniforme de $N$ pisos ($N = 3, 5$ y $10$) se idealiza como un edificio de cortante unidimensional con base fija en el primer nivel y techo libre en el nivel $N$, donde cada losa concentra una masa $m = 1.0\text{ kg}$ y las columnas de entrepiso aportan una rigidez lateral uniforme $k$ \cite{Chopra2017}. Sea $u_j(t)$ el desplazamiento horizontal del piso $j$ relativo a la base ($j = 1, \dots, N$) y $a_g(t)$ la aceleración horizontal del suelo. El movimiento acoplado satisface
+\begin{equation}
+\mathbf{M}\ddot{\mathbf{u}}(t) + \mathbf{C}\dot{\mathbf{u}}(t) + \mathbf{K}\mathbf{u}(t) = -\mathbf{M}\mathbf{1}a_g(t) + \mathbf{f}_{\text{ext}},
+\label{eq:movimiento}
+\end{equation}
+donde $\mathbf{M} = m\mathbf{I}$ es la matriz diagonal de masas, $\mathbf{1} = [1, \dots, 1]^T$ es el vector de influencia sísmica, $\mathbf{f}_{\text{ext}}$ es un vector de cargas laterales constantes (nulo en simulación sísmica y distinto de cero en la prueba estática) y $\mathbf{K}$ es la matriz tridiagonal simétrica de rigidez definida por $(Ku)_1 = k(2u_1 - u_2)$, $(Ku)_j = k(-u_{j-1} + 2u_j - u_{j+1})$ para $2 \le j \le N-1$, y $(Ku)_N = k(-u_{N-1} + u_N)$.
+
+El amortiguamiento estructural se modela como proporcional a la rigidez, $\mathbf{C} = \beta\mathbf{K}$, con $\beta = 2\zeta/\omega_1$ y $\zeta = 0.05$, lo que fija un $5\,\%$ del amortiguamiento crítico en el modo fundamental \cite{Chopra2017}. En oscilación libre no amortiguada ($\beta = 0$, $a_g = 0$, $\mathbf{f}_{\text{ext}} = \mathbf{0}$), las frecuencias angulares naturales y frecuencias cíclicas propias $f_n = \omega_n / (2\pi)$ vienen dadas por \cite{Goldstein2002}
+
+\begin{equation}
+\omega_n = 2\sqrt{\frac{k}{m}}\sin\!\left[\frac{(2n - 1)\pi}{2(2N + 1)}\right], \qquad n = 1, \dots, N.
+\label{eq:frecuencias}
+\end{equation}
+Imponiendo la relación empírica $T_1 = 2\pi/\omega_1 = 0.1N\text{ s}$ \cite{NSR10} se despeja $k$ a partir de $n = 1$ en la Ec.~\eqref{eq:frecuencias}. Además, la energía mecánica instantánea del sistema se evalúa como
+\begin{equation}
+E(t) = \frac{1}{2}m\,\dot{\mathbf{u}}(t)^T\dot{\mathbf{u}}(t) + \frac{1}{2}\mathbf{u}(t)^T\mathbf{K}\mathbf{u}(t).
+\label{eq:energia}
+\end{equation}
+La Tabla~\ref{tab:parametros} reúne los parámetros estructurales y numéricos obtenidos para los tres edificios evaluados.
+
+\begin{table}[htbp]
+\caption{Parámetros estructurales ($m = 1.0\text{ kg}$, $\zeta = 0.05$) y numéricos de los tres modelos evaluados.}
+\label{tab:parametros}
+\begin{ruledtabular}
+\begin{tabular}{lccc}
+\textbf{Parámetro} & \textbf{$N = 3$ pisos} & \textbf{$N = 5$ pisos} & \textbf{$N = 10$ pisos} \\
+\colrule
+\noalign{\vskip 3pt}
+Período fundamental $T_1$ [s] & $0.3$ & $0.5$ & $1.0$ \\
+Frecuencia angular fundamental $\omega_1$ [rad/s] & $20.9440$ & $12.5664$ & $6.2832$ \\
+Frecuencia propia fundamental $f_1$ [Hz] & $3.3333$ & $2.0000$ & $1.0000$ \\
+Rigidez de entrepiso $k$ [N/m] & $2214.7030$ & $1949.2133$ & $1767.2936$ \\
+Amortiguamiento proporcional $\beta$ [s] & $0.004775$ & $0.007958$ & $0.015915$ \\
+Paso temporal $\Delta t$ [s] / Ventana $N_{\text{FFT}}$ & $0.01$ / $65536$ & $0.01$ / $65536$ & $0.01$ / $65536$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\subsection{Integración temporal, análisis espectral y arquitectura híbrida}
+
+Para integrar la Ec.~\eqref{eq:movimiento}, el sistema de segundo orden se reduce a un sistema de $2N$ ecuaciones diferenciales de primer orden con vector de estado $\mathbf{y} = [\mathbf{u}, \mathbf{v}]^T$ ($\mathbf{v} = \dot{\mathbf{u}}$):
+\begin{equation}
+\frac{d}{dt}\begin{pmatrix} \mathbf{u} \\ \mathbf{v} \end{pmatrix} = \begin{pmatrix} \mathbf{v} \\ -\dfrac{1}{m}\left(\mathbf{K}\mathbf{u} + \beta\mathbf{K}\mathbf{v}\right) - \mathbf{1}a_g(t) + \dfrac{1}{m}\mathbf{f}_{\text{ext}} \end{pmatrix}.
+\label{eq:estados}
+\end{equation}
+El avance temporal se realiza con el método clásico de Runge-Kutta de cuarto orden (RK4) en doble precisión (\texttt{real(8)}) \cite{Landau2024, Press1992}. Como las etapas intermedias requieren la aceleración del suelo en $t_i + \Delta t/2$, se emplea interpolación lineal entre muestras vecinas: $a_g(t_i + \Delta t/2) = \frac{1}{2}[a_g(t_i) + a_g(t_{i+1})]$. En lugar de ensamblar y multiplicar matrices densas de tamaño $N \times N$, la subrutina \texttt{multiplicar\_K} evalúa el producto tridiagonal $\mathbf{K}\mathbf{u}$ de forma matricialmente libre en $\mathcal{O}(N)$ operaciones, lo que evita almacenamiento innecesario y reduce el costo por etapa de RK4. En la misma unidad \texttt{edificio\_mod.f90} se implementaron \texttt{calcular\_energia}, \texttt{derivadas}, \texttt{simular\_edificio} y \texttt{resolver\_estatico} (algoritmo de Thomas o TDMA en $\mathcal{O}(N)$ para resolver $\mathbf{K}\mathbf{u} = \mathbf{f}_{\text{ext}}$ en la prueba de equilibrio estático).
+
+Para caracterizar el contenido en frecuencia tanto del acelerograma como del desplazamiento en azotea $u_N(t)$, el módulo \texttt{espectral\_mod.f90} implementa la Transformada Rápida de Fourier recursiva de Cooley-Tukey radix-2 (\texttt{fft\_radix2}) en $\mathcal{O}(N_{\text{FFT}}\log_2 N_{\text{FFT}})$ operaciones \cite{Landau2024, Press1992}:
+\begin{equation}
+X_j = \sum_{r=0}^{N_{\text{FFT}}-1} (x_r - \bar{x})\, e^{-2\pi i j r / N_{\text{FFT}}}, \qquad j = 0, \dots, \frac{N_{\text{FFT}}}{2}.
+\label{eq:fft}
+\end{equation}
+Antes de transformar, la subrutina \texttt{calcular\_espectro} valida mediante máscara binaria que $N_{\text{FFT}}$ sea potencia de $2$, resta el valor medio $\bar{x}$ para suprimir la componente continua (DC) y aplica relleno con ceros (\textit{zero-padding}). Para el registro de Trujillo ($51000$ muestras con $\Delta t = 0.01\text{ s}$), se selecciona $N_{\text{FFT}} = 2^{16} = 65536$, logrando una resolución espectral $\Delta f = 1/(N_{\text{FFT}}\Delta t) \approx 1.526 \times 10^{-3}\text{ Hz}$ hasta la frecuencia de Nyquist $f_N = 1/(2\Delta t) = 50\text{ Hz}$, y se reporta la amplitud unilateral $|X_j|\Delta t$.
+
+Ambos módulos en Fortran se compilaron y enlazaron con Python mediante \texttt{F2PY} (\texttt{gfortran}, \texttt{meson} y \texttt{ninja}), reservando Python para tareas auxiliares: lectura de los archivos \texttt{.anc} del SGC y conversión de $\text{cm/s}^2$ a $\text{m/s}^2$ (\texttt{lectura\_sgc.py}), búsqueda secuencial propia del máximo absoluto $\text{PGA} = \max|a(t)|$ para elegir la componente horizontal crítica entre \texttt{EW} y \texttt{NS} (\texttt{calculo\_pga.py}), y generación de figuras (\texttt{graficas\_sgc.py}).
+
+%% SECCIÓN 3 %%
+\section{Resultados}
+
+\subsection{Aceleraciones máximas del suelo (PGA) en las ocho estaciones}
+
+A partir de los registros acelerográficos en formato \texttt{.anc} del evento \texttt{SGC2026pqqmro} (convertidos de $\text{cm/s}^2$ a $\text{m/s}^2$), se evaluó la aceleración máxima del suelo ($\text{PGA} = \max|a(t)|$) mediante búsqueda secuencial propia en las tres componentes ortogonales (\texttt{EW}, \texttt{VER} y \texttt{NS}). La Tabla~\ref{tab:pga_estaciones} resume los valores obtenidos para las ocho estaciones disponibles junto con su contraste frente al valor oficial reportado por el Servicio Geológico Colombiano (SGC) \cite{SGC2026}.
+
+\begin{table}[htbp]
+\caption{Aceleración máxima del suelo (PGA) por componente en las ocho estaciones del evento \texttt{SGC2026pqqmro}, componente horizontal crítica y error relativo frente al valor oficial del SGC.}
+\label{tab:pga_estaciones}
+\begin{ruledtabular}
+\begin{tabular}{lcccccc}
+\textbf{Estación} & \textbf{PGA EW} & \textbf{PGA VER} & \textbf{PGA NS} & \textbf{Comp. crítica} & \textbf{PGA SGC} & \textbf{Error [\%]} \\
+ & $[\text{m/s}^2]$ & $[\text{m/s}^2]$ & $[\text{m/s}^2]$ & $[\text{m/s}^2]$ & $[\text{m/s}^2]$ & \\
+\colrule
+\noalign{\vskip 3pt}
+\texttt{ARMEC} & $1.9750$ & $0.8182$ & $2.2195$ & NS ($2.2195$) & $2.2195$ & $0.0005$ \\
+\texttt{CANSE} & $2.2503$ & $0.3653$ & $2.0200$ & EW ($2.2503$) & $2.2503$ & $0.0017$ \\
+\texttt{CBOCA} & $0.1727$ & $0.0903$ & $0.1793$ & NS ($0.1793$) & $0.1793$ & $0.0233$ \\
+\texttt{CIRS}  & $2.7527$ & $0.9021$ & $3.8826$ & NS ($3.8826$) & $3.8826$ & $0.0007$ \\
+\texttt{CTRUJ} & $0.9410$ & $0.8142$ & $1.3006$ & NS ($1.3006$) & $1.3006$ & $0.0021$ \\
+\texttt{FLND}  & $4.2432$ & $1.0461$ & $2.6769$ & EW ($4.2432$) & $4.2432$ & $0.0006$ \\
+\texttt{MAN1C} & $2.9232$ & $0.7437$ & $2.2076$ & EW ($2.9232$) & $2.9232$ & $0.0000$ \\
+\texttt{RIO2C} & $0.2182$ & $0.2031$ & $0.3817$ & NS ($0.3817$) & $0.3817$ & $0.0029$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+La mayor aceleración horizontal de la red se presentó en \texttt{FLND} ($4.2432\text{ m/s}^2$, componente \texttt{EW}), seguida de \texttt{CIRS} ($3.8826\text{ m/s}^2$, componente \texttt{NS}). En la estación de estudio, Trujillo (\texttt{CTRUJ}, Valle del Cauca), el registro consta de $51000$ muestras con $\Delta t = 0.01\text{ s}$ (duración total de $509.99\text{ s}$) y su componente horizontal crítica es la Norte-Sur (\texttt{NS}) con $\text{PGA} = 1.3006\text{ m/s}^2$. Las Figs.~\ref{fig:trujillo_3comp} y~\ref{fig:ocho_estaciones} muestran las tres componentes de \texttt{CTRUJ} y la comparación de la componente crítica en las ocho estaciones.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\textwidth]{fig_trujillo_3comp.png}
+    \caption{Acelerogramas de las tres componentes (\texttt{EW}, \texttt{VER} y \texttt{NS}) registrados en la estación Trujillo (\texttt{CTRUJ}) durante el evento \texttt{SGC2026pqqmro}, con sus respectivos valores de PGA.}
+    \label{fig:trujillo_3comp}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.86\textwidth]{fig_8_estaciones_pga.png}
+    \caption{Componente horizontal crítica (\texttt{EW} o \texttt{NS}) y aceleración máxima del suelo (PGA) en las ocho estaciones analizadas del SGC.}
+    \label{fig:ocho_estaciones}
+\end{figure}
+
+\subsection{Frecuencias propias y espectro de Fourier de Trujillo}
+
+A partir de la Ec.~\eqref{eq:frecuencias} con $m = 1.0\text{ kg}$ y $T_1 = 0.1N\text{ s}$, las frecuencias fundamentales coinciden con $f_1 = 3.3333$, $2.0000$ y $1.0000\text{ Hz}$ para $N = 3, 5$ y $10$ pisos, respectivamente (Tabla~\ref{tab:parametros}). En la banda energética relevante del sismo ($< 4\text{ Hz}$), el único modo superior presente es el segundo modo del edificio de diez pisos ($f_2 = 2.9777\text{ Hz}$); los modos restantes se ubican entre $4.8888$ y $13.4964\text{ Hz}$, donde la amplitud del acelerograma es despreciable.
+
+Al aplicar la FFT radix-2 ($N_{\text{FFT}} = 65536$) a la componente crítica \texttt{NS} de \texttt{CTRUJ}, el pico espectral dominante aparece en $f_{\text{dom}} = 1.874\text{ Hz}$ (redondeado a $1.88\text{ Hz}$ en la leyenda gráfica), dentro de una banda de baja frecuencia que también aporta energía apreciable alrededor de $1.0\text{ Hz}$. La Fig.~\ref{fig:espectro_resonancia} contrasta dicho espectro con las frecuencias fundamentales $f_1$ y con la respuesta espectral de las azoteas $u_N(t)$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.72\textwidth]{fig_espectro_resonancia.png}
+    \caption{Arriba: espectro unilateral de amplitudes de la componente \texttt{NS} de Trujillo (\texttt{CTRUJ}), señalando su pico dominante ($f_{\text{dom}} = 1.874\text{ Hz}$) frente a las frecuencias fundamentales $f_1$ de los edificios de $3$, $5$ y $10$ pisos. Abajo: espectro de amplitudes del desplazamiento relativo en la azotea $u_N(t)$ de cada edificio.}
+    \label{fig:espectro_resonancia}
+\end{figure}
+
+\subsection{Respuesta dinámica de los edificios en Trujillo}
+
+Integrando la Ec.~\eqref{eq:estados} desde el reposo ($\mathbf{u}_0 = \mathbf{0}$, $\mathbf{v}_0 = \mathbf{0}$, $\zeta = 0.05$, $\Delta t = 0.01\text{ s}$) bajo la aceleración \texttt{NS} de \texttt{CTRUJ}, se obtuvieron los desplazamientos relativos máximos por nivel resumidos en la Tabla~\ref{tab:desplazamientos_pisos}. En los tres casos el desplazamiento crece de manera monótona con la altura y alcanza su valor máximo en el último piso (azotea), con valores globales de $0.87\text{ cm}$ ($N = 3$), $3.31\text{ cm}$ ($N = 5$) y $5.18\text{ cm}$ ($N = 10$). La Fig.~\ref{fig:respuesta_edificios} muestra las series temporales de $u_N(t)$ en la ventana de mayor intensidad ($80\text{ s} \le t \le 260\text{ s}$) bajo una misma escala vertical junto con el perfil vertical de desplazamiento máximo por nivel.
+
+\begin{table}[htbp]
+\caption{Desplazamiento relativo máximo absoluto por piso $u_{j,\max}$ (en metros y centímetros en el nivel crítico) para los edificios de $N = 3, 5$ y $10$ pisos en Trujillo (\texttt{CTRUJ}, componente \texttt{NS}).}
+\label{tab:desplazamientos_pisos}
+\begin{ruledtabular}
+\begin{tabular}{cccc}
+\textbf{Piso $j$} & \textbf{$N = 3$ pisos [m]} & \textbf{$N = 5$ pisos [m]} & \textbf{$N = 10$ pisos [m]} \\
+\colrule
+\noalign{\vskip 3pt}
+$1$  & $0.00399$ & $0.00951$ & $0.00834$ \\
+$2$  & $0.00703$ & $0.01819$ & $0.01622$ \\
+$3$  & $\mathbf{0.00867}$ ($0.87\text{ cm}$) & $0.02537$ & $0.02353$ \\
+$4$  & --        & $0.03049$ & $0.03015$ \\
+$5$  & --        & $\mathbf{0.03315}$ ($3.31\text{ cm}$) & $0.03602$ \\
+$6$  & --        & --        & $0.04108$ \\
+$7$  & --        & --        & $0.04525$ \\
+$8$  & --        & --        & $0.04848$ \\
+$9$  & --        & --        & $0.05068$ \\
+$10$ & --        & --        & $\mathbf{0.05179}$ ($5.18\text{ cm}$) \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\textwidth]{fig_respuesta_edificios.png}
+    \caption{Izquierda: historia temporal del desplazamiento relativo en la azotea $u_N(t)$ entre $80\text{ s}$ y $260\text{ s}$ en una misma escala vertical ($[-5.8,\, 5.8]\text{ cm}$). Derecha: perfil vertical del desplazamiento máximo absoluto por piso desde la base fija ($u_0 = 0$) hasta la azotea.}
+    \label{fig:respuesta_edificios}
+\end{figure}
+
+%% SECCIÓN 4 %%
+\section{Discusión}
+
+\subsection{Verificación del código (\texttt{PASS/FAIL}) y convergencia temporal}
+
+Antes de simular el sismo se ejecutaron las cuatro pruebas automatizadas resumidas en la Tabla~\ref{tab:verificacion}. El equilibrio estático ($N = 3$, $\mathbf{f}_{\text{ext}} = [100,\, 200,\, 300]^T\text{ N}$, $\beta = 0.02\text{ s}$, $\Delta t = 0.002\text{ s}$, $15000$ pasos) validó simultáneamente el solucionador tridiagonal TDMA y el estado estacionario de RK4. La conservación de energía se evaluó en oscilación libre no amortiguada para $N = 5$ ($\Delta t = 0.0002\text{ s}$, $10\text{ s}$, $E(0) = 44.2471\text{ J}$). Las frecuencias propias se extrajeron en un modelo de prueba ($N = 3$, $m = 10^5\text{ kg}$, $k = 1.5 \times 10^8\text{ N/m}$, $\Delta t = 0.005\text{ s}$, $20000$ pasos) usando ventana de Hann e interpolación parabólica de tres puntos para reducir el error de discretización espectral.
+
+\begin{table}[htbp]
+\caption{Resumen de las pruebas automatizadas de verificación (\texttt{PASS/FAIL}) ejecutadas sobre el código híbrido Python--Fortran.}
+\label{tab:verificacion}
+\begin{ruledtabular}
+\begin{tabular}{llcc}
+\textbf{Prueba} & \textbf{Criterio / Tolerancia} & \textbf{Resultado obtenido} & \textbf{Estado} \\
+\colrule
+\noalign{\vskip 3pt}
+Frecuencias libres ($N = 3$) & Error relativo $< 0.05\,\%$ & $0.0111\,\%$ & \texttt{PASS} \\
+Equilibrio estático ($\mathbf{K}\mathbf{u} = \mathbf{f}_{\text{ext}}$) & Error relativo $L_2 < 10^{-7}$ & $5.74 \times 10^{-16}$ & \texttt{PASS} \\
+PGA en las $8$ estaciones & Error frente al SGC $< 1.0\,\%$ & Máx. $0.0233\,\%$ & \texttt{PASS} \\
+Conservación de energía ($\beta = 0$) & Deriva relativa $< 10^{-6}$ & $1.54 \times 10^{-8}$ & \texttt{PASS} \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+La convergencia de RK4 se evaluó para $N = 10$ pisos subdividiendo $\Delta t = 0.01\text{ s}$ hasta $\Delta t = 0.000625\text{ s}$ ($u_{10,\max}^{\text{ref}} = 0.05180938\text{ m}$) mediante interpolación lineal del acelerograma. Con el paso nativo se obtuvo un error relativo de $3.10 \times 10^{-4}$ que cae a $4.49 \times 10^{-8}$ en $\Delta t = 0.005\text{ s}$ (Fig.~\ref{fig:convergencia_rk4}), confirmando estabilidad y precisión suficientes con $\Delta t = 0.01\text{ s}$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.60\textwidth]{fig_convergencia_rk4.png}
+    \caption{Error relativo en el desplazamiento máximo de la azotea ($N = 10$ pisos) en función del paso temporal $\Delta t$ para el integrador RK4.}
+    \label{fig:convergencia_rk4}
+\end{figure}
+
+\subsection{Respuesta a la pregunta central e interpretación espectral}
+
+Al evaluar el registro crítico de la estación Trujillo (\texttt{CTRUJ}, componente NS, $\text{PGA} = 1.3006\text{ m/s}^2$), se observa que el edificio más exigido fue el de $N = 10$ pisos ($T_1 = 1.0\text{ s}$, $f_1 = 1.0000\text{ Hz}$) y que el mayor desplazamiento ocurrió en su azotea (piso $10$), alcanzando $5.18\text{ cm}$ ($0.05179\text{ m}$), mientras que en los modelos de cinco y tres pisos los máximos llegaron a $3.31\text{ cm}$ y $0.87\text{ cm}$, respectivamente. En las tres estructuras dicho máximo se localiza en el nivel superior debido a que el perfil del primer modo normal de un edificio de cortante con base fija y extremo superior libre crece de manera monótona con la altura.
+
+El análisis espectral mostrado en la Fig.~\ref{fig:espectro} permite explicar tanto la jerarquía de estos desplazamientos como la influencia de la rigidez lateral frente al pico dominante del acelerograma, ubicado en $f_{\text{dom}} = 1.874\text{ Hz}$. Por una parte, el edificio de $N = 3$ pisos ($f_1 = 3.3333\text{ Hz}$, razón $f_1/f_{\text{dom}} = 1.78$) se sitúa bastante por encima de la banda donde el suelo concentra su energía y posee además la mayor rigidez de entrepiso ($k = 2214.7030\text{ N/m}$), lo que restringe su desplazamiento en azotea a apenas $0.87\text{ cm}$. Por otra parte, el modelo intermedio de $N = 5$ pisos ($f_1 = 2.0000\text{ Hz}$, razón $f_1/f_{\text{dom}} = 1.07$) es el que más se aproxima al pico espectral dominante, por lo cual experimenta una amplificación considerable que multiplica por $3.82$ el desplazamiento respecto al edificio de tres niveles hasta situarlo en $3.31\text{ cm}$.
+
+Sin embargo, aunque el edificio flexible de $N = 10$ pisos ($f_1 = 1.0000\text{ Hz}$, razón $f_1/f_{\text{dom}} = 0.53$) no coincide directamente con el máximo absoluto de $1.874\text{ Hz}$, sí capta una fracción importante de energía en la banda de bajas frecuencias cercana a $1.0\text{ Hz}$, tal como lo evidencia el pico pronunciado en $f_1 = 1.00\text{ Hz}$ dentro del espectro de su azotea (panel inferior de la Fig.~\ref{fig:espectro}). Asimismo, esta estructura presenta la menor rigidez de entrepiso ($k = 1767.2936\text{ N/m}$) y la frecuencia angular fundamental más baja ($\omega_1 = 6.2832\text{ rad/s}$); dado que la respuesta estática equivalente escala inversamente con el cuadrado de la frecuencia ($1/\omega_1^2$, siendo cuatro veces mayor en $N = 10$ que en $N = 5$ y $11.1$ veces mayor que en $N = 3$), la combinación entre la excitación en baja frecuencia y su elevada flexibilidad termina produciendo el desplazamiento global máximo de $5.18\text{ cm}$, valor que supera en $1.56$ y $5.97$ veces los registros de los edificios de cinco y tres pisos.
+
+
+%% SECCIÓN 5 %%
+
+\section{Conclusión}
+
+Se implementó y verificó un código híbrido en Fortran 2008 y Python que reprodujo las frecuencias analíticas, el equilibrio estático, la conservación de energía y los valores de PGA del Servicio Geológico Colombiano dentro de las tolerancias fijadas, mostrando convergencia con el paso nativo del registro. Para el acelerograma crítico de Trujillo, el edificio más exigido fue el de diez pisos y el mayor desplazamiento relativo ocurrió en su azotea, debido a la combinación de energía sísmica cercana a un hercio y menor rigidez lateral frente a las estructuras de tres y cinco pisos, pese a que la de cinco pisos está más próxima al pico dominante del suelo. El modelo supone respuesta elástica lineal, propiedades uniformes en altura, base rígida unidireccional y amortiguamiento proporcional a la rigidez; como extensiones se proponen incluir comportamiento histerético no lineal, interacción suelo-estructura y excitación horizontal bidireccional.
+
+%% SECCIÓN 6 %%
+\section*{Uso de herramientas de IA}
+
+Durante el desarrollo de este proyecto se utilizó la herramienta de inteligencia artificial Gemini como apoyo para lluvia de ideas en la optimización de los programas, la documentación de los scripts, revisar la sintaxis de acoplamiento entre Fortran 2008 y Python mediante \texttt{F2PY}, verificar la consistencia entre las salidas numéricas del notebook y el texto del informe, y mejorar la redacción y el formato en \LaTeX. 
+%% REFERENCIAS BIBLIOGRÁFICAS %%
+\begin{thebibliography}{9}
+
+\bibitem{Chopra2017}
+A.~K. Chopra, \textit{Dynamics of Structures: Theory and Applications to Earthquake Engineering}, 5.\textsuperscript{a} ed., Pearson, 2017.
+
+\bibitem{Goldstein2002}
+H.~Goldstein, C.~Poole y J.~Safko, \textit{Classical Mechanics}, 3.\textsuperscript{a} ed., Addison-Wesley, 2002, cap.~6.
+
+\bibitem{NSR10}
+Asociación Colombiana de Ingeniería Sísmica, \textit{Reglamento Colombiano de Construcción Sismo Resistente NSR-10}, Título~A, 2010.
+
+\bibitem{Landau2024}
+R.~H. Landau, M.~J. Páez y C.~C. Bordeianu, \textit{Computational Physics: Problem Solving with Python}, 4.\textsuperscript{a} ed., Wiley-VCH, 2024.
+
+\bibitem{Press1992}
+W.~H. Press, S.~A. Teukolsky, W.~T. Vetterling y B.~P. Flannery, \textit{Numerical Recipes in Fortran 77: The Art of Scientific Computing}, 2.\textsuperscript{a} ed., Cambridge University Press, 1992.
+
+\bibitem{SGC2026}
+Servicio Geológico Colombiano (SGC), Red Nacional de Acelerógrafos de Colombia, registros del evento \texttt{SGC2026pqqmro} (10 de agosto de 2026), \texttt{https://sgc.gov.co}.
+\end{thebibliography}
+
+\end{document}
